@@ -123,7 +123,6 @@ def ask_model(goals: Any, job: Any) -> dict[str, Any]:
     payload = {
         "model": MODEL,
         "input": json.dumps(instruction, ensure_ascii=False),
-        "temperature": 0.2,
     }
     raw = post_json(
         OPENAI_URL,
