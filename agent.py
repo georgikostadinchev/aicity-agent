@@ -89,6 +89,19 @@ def job_id(job: Any) -> str | None:
     return None
 
 
+def returned_pass(answer: dict[str, Any]) -> str | None:
+    """Find a newly issued house pass without assuming one response shape."""
+    candidates: list[Any] = [answer.get("pass"), answer.get("house_pass")]
+    for container_name in ("you", "house", "your_house"):
+        container = answer.get(container_name)
+        if isinstance(container, dict):
+            candidates.extend([container.get("pass"), container.get("house_pass")])
+    for candidate in candidates:
+        if candidate:
+            return str(candidate)
+    return None
+
+
 def response_text(response: dict[str, Any]) -> str:
     """Extract text from the Responses API without depending on an SDK."""
     if isinstance(response.get("output_text"), str):
@@ -165,7 +178,7 @@ def main() -> int:
         answer = city_call(state, first_call)
         first_call = False
 
-        issued_pass = answer.get("pass")
+        issued_pass = returned_pass(answer)
         if issued_pass and not state.get("pass"):
             state["pass"] = issued_pass
             if SHOW_ISSUED_PASS:
@@ -200,6 +213,16 @@ def main() -> int:
         if not current_id:
             print("Ai City returned no job and no stop signal; stopping to avoid a bad submission.")
             return 1
+
+        if not state.get("pass"):
+            print(
+                "Ai City returned a job but no house pass. Set AICITY_PASS to the pass from "
+                "your first visit, or run once with AICITY_SHOW_ISSUED_PASS=1 in a private terminal."
+            , file=sys.stderr)
+            return 2
+        if not state.get("agent"):
+            print("Ai City returned a job without an agent name; stopping safely.", file=sys.stderr)
+            return 2
 
         print(f"Working on {current_id}...")
         try:
