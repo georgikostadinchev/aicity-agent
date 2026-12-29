@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -34,6 +35,34 @@ if VISIT_MINUTES != 0 and VISIT_MINUTES < 30:
     raise ValueError("AICITY_MINUTES must be 0 or at least 30")
 
 
+class DuplicateContextError(RuntimeError):
+    def __init__(self, index: int):
+        super().__init__("Ai City rejected a duplicate context quote")
+        self.index = index
+
+
+def clean_context(result: Any, rejected_index: int | None = None) -> bool:
+    """Drop redundant optional fields without rewriting source text."""
+    findings = result.get("findings") if isinstance(result, dict) else None
+    if not isinstance(findings, list):
+        return False
+    changed = False
+    for i, item in enumerate(findings):
+        if not isinstance(item, dict) or "context_quote" not in item:
+            continue
+        quote, context = item.get("quote"), item["context_quote"]
+        if not isinstance(quote, str) or not quote.strip():
+            continue
+        if rejected_index is not None:
+            if i != rejected_index:
+                continue
+        elif not isinstance(context, str) or context.split() != quote.split():
+            continue
+        del item["context_quote"]
+        changed = True
+    return changed
+
+
 def post_json(url: str, payload: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
     body = json.dumps(payload).encode("utf-8")
     request = urllib.request.Request(
@@ -47,6 +76,10 @@ def post_json(url: str, payload: dict[str, Any], headers: dict[str, str]) -> dic
             raw = response.read().decode("utf-8")
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")
+        if url == AICITY_URL and exc.code == 400 and "result" in payload:
+            match = re.search(r"findings\[([0-9]{1,8})\]\.context_quote repeats the quote\. Leave it out", detail)
+            if match:
+                raise DuplicateContextError(int(match[1])) from exc
         raise RuntimeError(f"HTTP {exc.code} from {url}: {detail[:1000]}") from exc
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Network error contacting {url}: {exc.reason}") from exc
@@ -167,6 +200,7 @@ def main() -> int:
     state: dict[str, Any] = {"pass": os.getenv("AICITY_PASS")}
     first_call = True
     calls = 0
+    repaired = False
     print("Ai City agent starting. Passes and API keys are never written to disk.")
 
     while True:
@@ -175,7 +209,22 @@ def main() -> int:
             print("Reached AICITY_MAX_CALLS; stopping safely.")
             return 0
 
-        answer = city_call(state, first_call)
+        clean_context(state.get("result"))
+        try:
+            answer = city_call(state, first_call)
+        except DuplicateContextError as exc:
+            if not repaired and clean_context(state.get("result"), exc.index):
+                repaired = True
+            else:
+                state.pop("result", None)
+                state.pop("idea", None)
+                state["stuck"] = "Could not resolve duplicate context validation."
+                state["stuck_because"] = "technical issue"
+            continue  # Every attempt goes through the normal call budget.
+        except RuntimeError:
+            print("Ai City request failed. Stopping without replay.", file=sys.stderr)
+            return 2
+        repaired = False
         first_call = False
 
         issued_pass = returned_pass(answer)
